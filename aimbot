@@ -1,0 +1,724 @@
+-- HazardXD Aim for Roblox Voxel Wars (Madium executor)
+-- Hold right mouse to aim at the closest visible opposing player inside the FOV.
+-- Press T to enable/disable the assist. Edit Config below to tune it.
+
+local Config = {
+	ToggleKey = Enum.KeyCode.T,
+	MenuToggleKey = Enum.KeyCode.Insert,
+	AimKey = Enum.UserInputType.MouseButton2,
+	FOVRadius = 145,
+	Smoothness = 0.18, -- 0 snaps; higher values move more slowly
+	MaxDistance = 1800,
+	TargetPart = "Head", -- falls back to UpperTorso / HumanoidRootPart
+	TeamCheck = true,
+	VisibleCheck = true,
+	LeadSeconds = 0.10,
+	ESPEnabled = true,
+	ESPToggleKey = Enum.KeyCode.Y,
+	ESPMaxDistance = 2500,
+}
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+local LocalPlayer = Players.LocalPlayer
+
+if not LocalPlayer then
+	error("LocalPlayer is unavailable")
+end
+
+local env = (getgenv and getgenv()) or _G
+for _, key in ipairs({ "HazardXDAim", "LunyxVoxelAim" }) do
+	local previous = env[key]
+	if previous and previous.Stop then
+		pcall(previous.Stop)
+	end
+end
+
+local state = {
+	Enabled = true,
+	ESPEnabled = Config.ESPEnabled,
+	Holding = false,
+	Target = nil,
+	ESP = {},
+	BotESP = {},
+	Connections = {},
+	Stopped = false,
+}
+env.HazardXDAim = state
+local attribution = "HazardXD Aim | made by Imadethisaccforasad on Roblox and g7ta on Discord"
+pcall(rconsolename, "HazardXD Aim")
+pcall(rconsoleprint, attribution .. "\n") -- Madium executor console
+print(attribution) -- Roblox Developer Console (RedirectOutput is disabled)
+local refreshMenu
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "HazardXDAim"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999
+
+local parented = pcall(function()
+	gui.Parent = CoreGui
+end)
+if not parented or not gui.Parent then
+	gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local ring = Instance.new("Frame")
+ring.Name = "FOV"
+ring.AnchorPoint = Vector2.new(0.5, 0.5)
+ring.BackgroundTransparency = 1
+ring.Size = UDim2.fromOffset(Config.FOVRadius * 2, Config.FOVRadius * 2)
+ring.Position = UDim2.fromOffset(0, 0)
+ring.Visible = true
+ring.Parent = gui
+
+local ringCorner = Instance.new("UICorner")
+ringCorner.CornerRadius = UDim.new(1, 0)
+ringCorner.Parent = ring
+
+local ringStroke = Instance.new("UIStroke")
+ringStroke.Color = Color3.fromRGB(120, 210, 255)
+ringStroke.Thickness = 1.5
+ringStroke.Transparency = 0.15
+ringStroke.Parent = ring
+
+local status = Instance.new("TextLabel")
+status.Name = "Status"
+status.AnchorPoint = Vector2.new(0.5, 1)
+status.Position = UDim2.new(0.5, 0, 1, -18)
+status.Size = UDim2.fromOffset(330, 24)
+status.BackgroundColor3 = Color3.fromRGB(15, 18, 24)
+status.BackgroundTransparency = 0.22
+status.BorderSizePixel = 0
+status.Font = Enum.Font.GothamMedium
+status.TextSize = 13
+status.TextColor3 = Color3.fromRGB(220, 232, 242)
+status.Parent = gui
+
+local statusCorner = Instance.new("UICorner")
+statusCorner.CornerRadius = UDim.new(0, 5)
+statusCorner.Parent = status
+
+local function setStatus()
+	if not state.Enabled then
+		status.Text = "HAZARDXD AIM  |  OFF  |  T toggle  |  Y ESP " .. (state.ESPEnabled and "ON" or "OFF")
+		status.TextColor3 = Color3.fromRGB(175, 180, 190)
+	elseif state.Holding then
+		status.Text = "HAZARDXD AIM  |  HOLD RMB  |  " .. (state.Target and state.Target.DisplayName or "scanning") .. "  |  Y ESP"
+		status.TextColor3 = Color3.fromRGB(120, 220, 255)
+	else
+		status.Text = "HAZARDXD AIM  |  HOLD RMB to aim  |  T toggle  |  Y ESP " .. (state.ESPEnabled and "ON" or "OFF")
+		status.TextColor3 = Color3.fromRGB(220, 232, 242)
+	end
+	if refreshMenu then
+		refreshMenu()
+	end
+end
+
+local function getTargetPart(character)
+	return character:FindFirstChild(Config.TargetPart)
+		or character:FindFirstChild("UpperTorso")
+		or character:FindFirstChild("HumanoidRootPart")
+end
+
+local function isEnemy(player)
+	if player == LocalPlayer then
+		return false
+	end
+	if not Config.TeamCheck then
+		return true
+	end
+	if player.Neutral then
+		return false
+	end
+	if LocalPlayer.Team and player.Team then
+		return player.Team ~= LocalPlayer.Team
+	end
+	if LocalPlayer.TeamColor and player.TeamColor then
+		return player.TeamColor ~= LocalPlayer.TeamColor
+	end
+	return false
+end
+
+local function isVisible(camera, character, part)
+	if not Config.VisibleCheck then
+		return true
+	end
+	local origin = camera.CFrame.Position
+	local direction = part.Position - origin
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { LocalPlayer.Character }
+	params.IgnoreWater = true
+	local hit = workspace:Raycast(origin, direction, params)
+	return hit == nil or hit.Instance:IsDescendantOf(character)
+end
+
+local function findTarget(camera)
+	local mouse = UserInputService:GetMouseLocation()
+	local bestPlayer, bestPart, bestScreenDistance = nil, nil, Config.FOVRadius
+	local origin = camera.CFrame.Position
+	for _, player in ipairs(Players:GetPlayers()) do
+		if isEnemy(player) then
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local part = character and getTargetPart(character)
+			if humanoid and humanoid.Health > 0 and part and part:IsA("BasePart") then
+				local worldDistance = (part.Position - origin).Magnitude
+				if worldDistance <= Config.MaxDistance then
+					local screenPoint, onScreen = camera:WorldToViewportPoint(part.Position)
+					if onScreen and screenPoint.Z > 0 then
+						local screenDistance = (Vector2.new(screenPoint.X, screenPoint.Y) - mouse).Magnitude
+						if screenDistance < bestScreenDistance and isVisible(camera, character, part) then
+							bestPlayer, bestPart, bestScreenDistance = player, part, screenDistance
+						end
+					end
+				end
+			end
+		end
+	end
+	return bestPlayer, bestPart
+end
+
+local function connect(signal, callback)
+	local connection = signal:Connect(callback)
+	table.insert(state.Connections, connection)
+	return connection
+end
+
+local clearESP, clearBotESP
+
+local menu = Instance.new("Frame")
+menu.Name = "ControlPanel"
+menu.Position = UDim2.new(1, -318, 0, 88)
+menu.Size = UDim2.fromOffset(300, 380)
+menu.BackgroundColor3 = Color3.fromRGB(18, 22, 29)
+menu.BackgroundTransparency = 0.04
+menu.BorderSizePixel = 0
+menu.Visible = true
+menu.Parent = gui
+
+local menuCorner = Instance.new("UICorner")
+menuCorner.CornerRadius = UDim.new(0, 8)
+menuCorner.Parent = menu
+
+local menuStroke = Instance.new("UIStroke")
+menuStroke.Color = Color3.fromRGB(74, 112, 137)
+menuStroke.Transparency = 0.25
+menuStroke.Thickness = 1
+menuStroke.Parent = menu
+
+local header = Instance.new("Frame")
+header.Name = "Header"
+header.Size = UDim2.new(1, 0, 0, 54)
+header.BackgroundColor3 = Color3.fromRGB(25, 34, 43)
+header.BorderSizePixel = 0
+header.Parent = menu
+
+local headerCorner = Instance.new("UICorner")
+headerCorner.CornerRadius = UDim.new(0, 8)
+headerCorner.Parent = header
+
+local title = Instance.new("TextLabel")
+title.BackgroundTransparency = 1
+title.Position = UDim2.fromOffset(14, 7)
+title.Size = UDim2.new(1, -52, 0, 21)
+title.Font = Enum.Font.GothamBold
+title.Text = "HAZARDXD  /  VOXEL WARS"
+title.TextColor3 = Color3.fromRGB(222, 239, 249)
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+local subtitle = Instance.new("TextLabel")
+subtitle.BackgroundTransparency = 1
+subtitle.Position = UDim2.fromOffset(14, 29)
+subtitle.Size = UDim2.fromOffset(238, 16)
+subtitle.Font = Enum.Font.Gotham
+subtitle.Text = "INSERT menu  |  RMB aim  |  T aim toggle  |  Y ESP"
+subtitle.TextColor3 = Color3.fromRGB(150, 169, 183)
+subtitle.TextSize = 10
+subtitle.TextXAlignment = Enum.TextXAlignment.Left
+subtitle.Parent = header
+
+local closeButton = Instance.new("TextButton")
+closeButton.Name = "Close"
+closeButton.Position = UDim2.new(1, -36, 0, 10)
+closeButton.Size = UDim2.fromOffset(24, 24)
+closeButton.BackgroundColor3 = Color3.fromRGB(53, 65, 76)
+closeButton.BorderSizePixel = 0
+closeButton.Font = Enum.Font.GothamBold
+closeButton.Text = "×"
+closeButton.TextColor3 = Color3.fromRGB(217, 229, 237)
+closeButton.TextSize = 18
+closeButton.Parent = header
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 5)
+closeCorner.Parent = closeButton
+
+local menuValues = {}
+
+local function makeMenuLabel(parent, text, position, size)
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Position = position
+	label.Size = size
+	label.Font = Enum.Font.GothamMedium
+	label.Text = text
+	label.TextColor3 = Color3.fromRGB(204, 215, 225)
+	label.TextSize = 12
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Parent = parent
+	return label
+end
+
+local function makeMenuButton(parent, text, position, size, callback)
+	local button = Instance.new("TextButton")
+	button.AutoButtonColor = true
+	button.BackgroundColor3 = Color3.fromRGB(38, 51, 63)
+	button.BorderSizePixel = 0
+	button.Position = position
+	button.Size = size
+	button.Font = Enum.Font.GothamSemibold
+	button.Text = text
+	button.TextColor3 = Color3.fromRGB(220, 234, 243)
+	button.TextSize = 11
+	button.Parent = parent
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 5)
+	corner.Parent = button
+	connect(button.Activated, callback)
+	return button
+end
+
+local function addToggleRow(key, labelText, y, getter, setter)
+	makeMenuLabel(menu, labelText, UDim2.fromOffset(14, y), UDim2.fromOffset(155, 30))
+	menuValues[key] = makeMenuButton(menu, "", UDim2.fromOffset(206, y + 2), UDim2.fromOffset(78, 26), function()
+		setter(not getter())
+		setStatus()
+	end)
+end
+
+addToggleRow("Aim", "Aim assist", 64, function() return state.Enabled end, function(value)
+	state.Enabled = value
+	state.Target = nil
+end)
+addToggleRow("ESP", "Enemy ESP", 104, function() return state.ESPEnabled end, function(value)
+	state.ESPEnabled = value
+	if not value then
+		for player in pairs(state.ESP) do clearESP(player) end
+		for model in pairs(state.BotESP) do clearBotESP(model) end
+	end
+end)
+addToggleRow("Teams", "Team check", 144, function() return Config.TeamCheck end, function(value)
+	Config.TeamCheck = value
+end)
+addToggleRow("Visible", "Aim line of sight", 184, function() return Config.VisibleCheck end, function(value)
+	Config.VisibleCheck = value
+end)
+
+makeMenuLabel(menu, "FOV radius", UDim2.fromOffset(14, 224), UDim2.fromOffset(120, 30))
+menuValues.FOVMinus = makeMenuButton(menu, "−", UDim2.fromOffset(147, 226), UDim2.fromOffset(36, 26), function()
+	Config.FOVRadius = math.max(50, Config.FOVRadius - 15)
+	setStatus()
+end)
+menuValues.FOV = makeMenuLabel(menu, "", UDim2.fromOffset(186, 224), UDim2.fromOffset(53, 30))
+menuValues.FOV.TextXAlignment = Enum.TextXAlignment.Center
+menuValues.FOVPlus = makeMenuButton(menu, "+", UDim2.fromOffset(242, 226), UDim2.fromOffset(36, 26), function()
+	Config.FOVRadius = math.min(400, Config.FOVRadius + 15)
+	setStatus()
+end)
+
+makeMenuLabel(menu, "Smoothing", UDim2.fromOffset(14, 264), UDim2.fromOffset(120, 30))
+menuValues.SmoothMinus = makeMenuButton(menu, "−", UDim2.fromOffset(147, 266), UDim2.fromOffset(36, 26), function()
+	Config.Smoothness = math.max(0, math.floor((Config.Smoothness - 0.05) * 100 + 0.5) / 100)
+	setStatus()
+end)
+menuValues.Smooth = makeMenuLabel(menu, "", UDim2.fromOffset(186, 264), UDim2.fromOffset(53, 30))
+menuValues.Smooth.TextXAlignment = Enum.TextXAlignment.Center
+menuValues.SmoothPlus = makeMenuButton(menu, "+", UDim2.fromOffset(242, 266), UDim2.fromOffset(36, 26), function()
+	Config.Smoothness = math.min(0.9, math.floor((Config.Smoothness + 0.05) * 100 + 0.5) / 100)
+	setStatus()
+end)
+
+makeMenuLabel(menu, "Aim target", UDim2.fromOffset(14, 304), UDim2.fromOffset(120, 30))
+menuValues.Target = makeMenuButton(menu, "", UDim2.fromOffset(174, 306), UDim2.fromOffset(110, 26), function()
+	Config.TargetPart = Config.TargetPart == "Head" and "UpperTorso" or "Head"
+	setStatus()
+end)
+
+local menuFooter = makeMenuLabel(menu, "ESP: 0 players  •  0 bots", UDim2.fromOffset(14, 338), UDim2.fromOffset(270, 18))
+menuFooter.TextColor3 = Color3.fromRGB(133, 153, 169)
+menuFooter.TextSize = 10
+local menuHint = makeMenuLabel(menu, "Hold RMB to aim  •  Insert to hide", UDim2.fromOffset(14, 355), UDim2.fromOffset(270, 18))
+menuHint.TextColor3 = Color3.fromRGB(133, 153, 169)
+menuHint.TextSize = 10
+
+refreshMenu = function()
+	menuValues.Aim.Text = state.Enabled and "ON" or "OFF"
+	menuValues.ESP.Text = state.ESPEnabled and "ON" or "OFF"
+	menuValues.Teams.Text = Config.TeamCheck and "ON" or "OFF"
+	menuValues.Visible.Text = Config.VisibleCheck and "ON" or "OFF"
+	menuValues.FOV.Text = tostring(Config.FOVRadius)
+	menuValues.Smooth.Text = string.format("%.2f", Config.Smoothness)
+	menuValues.Target.Text = Config.TargetPart == "Head" and "HEAD" or "TORSO"
+	menuValues.Aim.BackgroundColor3 = state.Enabled and Color3.fromRGB(34, 104, 131) or Color3.fromRGB(55, 59, 67)
+	menuValues.ESP.BackgroundColor3 = state.ESPEnabled and Color3.fromRGB(34, 104, 131) or Color3.fromRGB(55, 59, 67)
+	menuValues.Teams.BackgroundColor3 = Config.TeamCheck and Color3.fromRGB(34, 104, 131) or Color3.fromRGB(55, 59, 67)
+	menuValues.Visible.BackgroundColor3 = Config.VisibleCheck and Color3.fromRGB(34, 104, 131) or Color3.fromRGB(55, 59, 67)
+	local playerCount, botCount = 0, 0
+	for _ in pairs(state.ESP) do playerCount += 1 end
+	for _ in pairs(state.BotESP) do botCount += 1 end
+	menuFooter.Text = string.format("ESP: %d players  •  %d bots", playerCount, botCount)
+end
+
+connect(closeButton.Activated, function()
+	menu.Visible = false
+end)
+
+local dragging, dragStart, startPosition = false, nil, nil
+connect(header.InputBegan, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragging = true
+		dragStart = input.Position
+		startPosition = menu.Position
+	end
+end)
+connect(UserInputService.InputChanged, function(input)
+	if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+		local delta = input.Position - dragStart
+		menu.Position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X, startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+	end
+end)
+connect(UserInputService.InputEnded, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragging = false
+	end
+end)
+
+clearESP = function(player)
+	local entry = state.ESP[player]
+	if not entry then
+		return
+	end
+	if entry.Billboard then
+		entry.Billboard:Destroy()
+	end
+	if entry.Outline then
+		entry.Outline:Destroy()
+	end
+	state.ESP[player] = nil
+end
+
+clearBotESP = function(model)
+	local entry = state.BotESP[model]
+	if not entry then
+		return
+	end
+	if entry.Billboard then
+		entry.Billboard:Destroy()
+	end
+	if entry.Outline then
+		entry.Outline:Destroy()
+	end
+	state.BotESP[model] = nil
+end
+
+local function createESP(player, character, head, root)
+	local billboard = Instance.new("BillboardGui")
+billboard.Name = "HazardXDESP_" .. player.UserId
+	billboard.Adornee = head or root
+	billboard.AlwaysOnTop = true
+	billboard.LightInfluence = 0
+	billboard.Size = UDim2.fromOffset(148, 34)
+	billboard.StudsOffsetWorldSpace = Vector3.new(0, 2.8, 0)
+	billboard.Parent = gui
+
+	local label = Instance.new("TextLabel")
+	label.Name = "Info"
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.new(1, 0, 0, 19)
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = 11
+	label.TextStrokeTransparency = 0.25
+	label.TextWrapped = false
+	label.TextColor3 = Color3.fromRGB(255, 105, 105)
+	label.Parent = billboard
+
+	local healthBack = Instance.new("Frame")
+	healthBack.Name = "HealthBack"
+	healthBack.Position = UDim2.new(0.28, 0, 0, 23)
+	healthBack.Size = UDim2.new(0.44, 0, 0, 3)
+	healthBack.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+	healthBack.BorderSizePixel = 0
+	healthBack.Parent = billboard
+
+	local healthFill = Instance.new("Frame")
+	healthFill.Name = "Health"
+	healthFill.Size = UDim2.fromScale(1, 1)
+	healthFill.BackgroundColor3 = Color3.fromRGB(90, 230, 125)
+	healthFill.BorderSizePixel = 0
+	healthFill.Parent = healthBack
+
+	local outline = Instance.new("Highlight")
+outline.Name = "HazardXDESPOutline_" .. player.UserId
+	outline.Adornee = character
+	outline.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	outline.FillTransparency = 1
+	outline.OutlineColor = Color3.fromRGB(255, 85, 85)
+	outline.OutlineTransparency = 0.12
+	outline.Parent = gui
+
+	state.ESP[player] = {
+		Character = character,
+		Billboard = billboard,
+		Label = label,
+		HealthFill = healthFill,
+		Outline = outline,
+	}
+end
+
+local function updateESP(camera)
+	local origin = camera.CFrame.Position
+	for player, entry in pairs(state.ESP) do
+		if player.Parent ~= Players then
+			clearESP(player)
+		end
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if state.ESPEnabled and isEnemy(player) then
+			local character = player.Character
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			local head = character and character:FindFirstChild("Head")
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if humanoid and humanoid.Health > 0 and root and root:IsA("BasePart") then
+				local distance = (root.Position - origin).Magnitude
+				if distance <= Config.ESPMaxDistance then
+					local entry = state.ESP[player]
+					if not entry or entry.Character ~= character then
+						clearESP(player)
+						createESP(player, character, head, root)
+						entry = state.ESP[player]
+					end
+					entry.Billboard.Adornee = head or root
+					entry.Label.Text = string.format("%s  |  %dm", player.DisplayName, math.floor(distance + 0.5))
+					local teamColor = player.TeamColor.Color
+					entry.Label.TextColor3 = teamColor
+					entry.Outline.OutlineColor = teamColor
+					local healthRatio = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+					entry.HealthFill.Size = UDim2.fromScale(healthRatio, 1)
+					entry.HealthFill.BackgroundColor3 = teamColor
+				else
+					clearESP(player)
+				end
+			else
+				clearESP(player)
+			end
+		else
+			clearESP(player)
+		end
+	end
+end
+
+local function getBotTeamColor(teamName)
+	local team = teamName and game:GetService("Teams"):FindFirstChild(teamName)
+	if team then
+		return team.TeamColor.Color
+	elseif teamName == "Reds" then
+		return Color3.fromRGB(255, 80, 80)
+	elseif teamName == "Blues" then
+		return Color3.fromRGB(80, 160, 255)
+	end
+	return Color3.fromRGB(235, 190, 90)
+end
+
+local function createBotESP(model, head, root)
+	local billboard = Instance.new("BillboardGui")
+billboard.Name = "HazardXDBotESP_" .. tostring(model:GetAttribute("BotId") or model.Name)
+	billboard.Adornee = head or root
+	billboard.AlwaysOnTop = true
+	billboard.LightInfluence = 0
+	billboard.Size = UDim2.fromOffset(154, 34)
+	billboard.StudsOffsetWorldSpace = Vector3.new(0, 2.8, 0)
+	billboard.Parent = gui
+
+	local label = Instance.new("TextLabel")
+	label.Name = "Info"
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.new(1, 0, 0, 19)
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = 11
+	label.TextStrokeTransparency = 0.25
+	label.TextWrapped = false
+	label.Parent = billboard
+
+	local healthBack = Instance.new("Frame")
+	healthBack.Name = "HealthBack"
+	healthBack.Position = UDim2.new(0.28, 0, 0, 23)
+	healthBack.Size = UDim2.new(0.44, 0, 0, 3)
+	healthBack.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+	healthBack.BorderSizePixel = 0
+	healthBack.Parent = billboard
+
+	local healthFill = Instance.new("Frame")
+	healthFill.Name = "Health"
+	healthFill.Size = UDim2.fromScale(1, 1)
+	healthFill.BorderSizePixel = 0
+	healthFill.Parent = healthBack
+
+	local outline = Instance.new("Highlight")
+outline.Name = "HazardXDBotESPOutline_" .. tostring(model:GetAttribute("BotId") or model.Name)
+	outline.Adornee = model
+	outline.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	outline.FillTransparency = 1
+	outline.OutlineTransparency = 0.12
+	outline.Parent = gui
+
+	state.BotESP[model] = {
+		Character = model,
+		Billboard = billboard,
+		Label = label,
+		HealthFill = healthFill,
+		Outline = outline,
+	}
+end
+
+local function updateBotESP(camera)
+	local origin = camera.CFrame.Position
+	local folder = workspace:FindFirstChild("BotRigs")
+	for model in pairs(state.BotESP) do
+		if not folder or model.Parent ~= folder then
+			clearBotESP(model)
+		end
+	end
+	if not state.ESPEnabled or not folder then
+		for model in pairs(state.BotESP) do clearBotESP(model) end
+		return
+	end
+
+	local localTeam = LocalPlayer.Team and LocalPlayer.Team.Name
+	for _, model in ipairs(folder:GetChildren()) do
+		local botTeam = model:GetAttribute("Team")
+		local alive = model:GetAttribute("Alive")
+		local character = model:IsA("Model") and model or nil
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local head = character and character:FindFirstChild("Head")
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local isEnemyBot = not Config.TeamCheck or (localTeam ~= nil and botTeam ~= nil and botTeam ~= localTeam)
+		if isEnemyBot and alive ~= false and humanoid and humanoid.Health > 0 and root and root:IsA("BasePart") then
+			local distance = (root.Position - origin).Magnitude
+			if distance <= Config.ESPMaxDistance then
+				local entry = state.BotESP[model]
+				if not entry or entry.Character ~= character then
+					clearBotESP(model)
+					createBotESP(model, head, root)
+					entry = state.BotESP[model]
+				end
+				local teamColor = getBotTeamColor(botTeam)
+				entry.Billboard.Adornee = head or root
+				entry.Label.Text = string.format("BOT  %s  |  %dm", model.Name, math.floor(distance + 0.5))
+				entry.Label.TextColor3 = teamColor
+				entry.Outline.OutlineColor = teamColor
+				local healthRatio = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+				entry.HealthFill.Size = UDim2.fromScale(healthRatio, 1)
+				entry.HealthFill.BackgroundColor3 = teamColor
+			else
+				clearBotESP(model)
+			end
+		else
+			clearBotESP(model)
+		end
+	end
+end
+
+connect(UserInputService.InputBegan, function(input, processed)
+	if input.KeyCode == Config.MenuToggleKey then
+		menu.Visible = not menu.Visible
+		return
+	end
+	if processed or UserInputService:GetFocusedTextBox() then
+		return
+	end
+	if input.KeyCode == Config.ToggleKey then
+		state.Enabled = not state.Enabled
+		state.Target = nil
+		setStatus()
+	elseif input.KeyCode == Config.ESPToggleKey then
+		state.ESPEnabled = not state.ESPEnabled
+		if not state.ESPEnabled then
+			for player in pairs(state.ESP) do
+				clearESP(player)
+			end
+			for model in pairs(state.BotESP) do
+				clearBotESP(model)
+			end
+		end
+		setStatus()
+	elseif input.UserInputType == Config.AimKey then
+		state.Holding = true
+		setStatus()
+	end
+end)
+
+connect(UserInputService.InputEnded, function(input)
+	if input.UserInputType == Config.AimKey then
+		state.Holding = false
+		state.Target = nil
+		setStatus()
+	end
+end)
+
+connect(RunService.RenderStepped, function()
+	if state.Stopped then
+		return
+	end
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	updateESP(camera)
+	updateBotESP(camera)
+	refreshMenu()
+	local mouse = UserInputService:GetMouseLocation()
+	ring.Position = UDim2.fromOffset(mouse.X, mouse.Y)
+	ring.Size = UDim2.fromOffset(Config.FOVRadius * 2, Config.FOVRadius * 2)
+	ringStroke.Color = state.Enabled and Color3.fromRGB(120, 210, 255) or Color3.fromRGB(115, 120, 130)
+
+	if not state.Enabled or not state.Holding or UserInputService:GetFocusedTextBox() then
+		state.Target = nil
+		return
+	end
+
+	local player, part = findTarget(camera)
+	state.Target = player
+	if not player or not part then
+		return
+	end
+
+	local velocity = part.AssemblyLinearVelocity
+	local predictedPosition = part.Position + velocity * Config.LeadSeconds
+	local desired = CFrame.lookAt(camera.CFrame.Position, predictedPosition)
+	local alpha = math.clamp(1 - Config.Smoothness, 0.04, 1)
+	camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+	setStatus()
+end)
+
+function state.Stop()
+	if state.Stopped then
+		return
+	end
+	state.Stopped = true
+	for _, connection in ipairs(state.Connections) do
+		pcall(function() connection:Disconnect() end)
+	end
+	pcall(function() gui:Destroy() end)
+	if env.HazardXDAim == state then
+		env.HazardXDAim = nil
+	end
+end
+
+setStatus()

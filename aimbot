@@ -15,6 +15,14 @@ local Config = {
     ESPEnabled = true,
     ESPToggleKey = Enum.KeyCode.Y,
     ESPMaxDistance = 2500,
+    TriggerBotEnabled = true,
+    TriggerToggleKey = Enum.KeyCode.G,
+    TriggerRadius = 8,
+    TriggerCooldown = 0.12,
+    BackTurnEnabled = true,
+    BackTurnToggleKey = Enum.KeyCode.N,
+    BackTurnMaxDistance = 55,
+    BackTurnDot = -0.72,
 }
 
 local Players = game:GetService("Players")
@@ -36,8 +44,8 @@ if _G.__LunyxAimAssist then
 end
 
 local state = {
-    Enabled = true, ESPEnabled = Config.ESPEnabled, Holding = false,
-    Target = nil, ESP = {}, BotESP = {}, Connections = {}, Stopped = false,
+    Enabled = true, ESPEnabled = Config.ESPEnabled, TriggerBotEnabled = Config.TriggerBotEnabled, BackTurnEnabled = Config.BackTurnEnabled, Holding = false,
+    Target = nil, RearLockPart = nil, RearLockUntil = 0, ESP = {}, BotESP = {}, Connections = {}, Stopped = false,
 }
 local attribution = "HazardXD Aim | made by Imadethisaccforasad on Roblox and g7ta on Discord"
 env.HazardXDAim = state
@@ -88,7 +96,7 @@ statusCorner.Parent = status
 local menu = Instance.new("Frame")
 menu.Name = "ControlPanel"
 menu.Position = UDim2.new(1, -318, 0, 88)
-menu.Size = UDim2.fromOffset(300, 315)
+menu.Size = UDim2.fromOffset(300, 385)
 menu.BackgroundColor3 = Color3.fromRGB(18, 22, 29)
 menu.BackgroundTransparency = 0.04
 menu.BorderSizePixel = 0
@@ -150,6 +158,8 @@ local function setStatus()
         status.TextColor3 = Color3.fromRGB(220, 232, 242)
     end
     controls["Aim assist"].Text = state.Enabled and "ON" or "OFF"
+    controls["Trigger bot"].Text = state.TriggerBotEnabled and "ON" or "OFF"
+    controls["Rear turn"].Text = state.BackTurnEnabled and "ON" or "OFF"
     controls["Enemy ESP"].Text = state.ESPEnabled and "ON" or "OFF"
     controls["Team check"].Text = Config.TeamCheck and "ON" or "OFF"
     controls["Visible check"].Text = Config.VisibleCheck and "ON" or "OFF"
@@ -159,6 +169,8 @@ local function setStatus()
 end
 
 menuButton("Aim assist", "ON", 42, function() state.Enabled = not state.Enabled; state.Target = nil; setStatus() end)
+menuButton("Trigger bot", "ON", 294, function() state.TriggerBotEnabled = not state.TriggerBotEnabled; setStatus() end)
+menuButton("Rear turn", "ON", 330, function() state.BackTurnEnabled = not state.BackTurnEnabled; state.RearLockPart = nil; setStatus() end)
 menuButton("Enemy ESP", "ON", 78, function()
     state.ESPEnabled = not state.ESPEnabled
     if not state.ESPEnabled then
@@ -180,6 +192,8 @@ menuButton("Visible check", "ON", 150, function() Config.VisibleCheck = not Conf
 menuButton("FOV", "", 186, function() Config.FOVRadius = Config.FOVRadius >= 400 and 50 or Config.FOVRadius + 15; setStatus() end)
 menuButton("Smoothness", "", 222, function() Config.Smoothness = Config.Smoothness >= 0.9 and 0 or math.min(0.9, Config.Smoothness + 0.05); setStatus() end)
 menuButton("Target", "", 258, function() Config.TargetPart = Config.TargetPart == "Head" and "UpperTorso" or "Head"; setStatus() end)
+
+local lastTriggerAt = 0
 
 local function connect(signal, callback)
     local connection = signal:Connect(callback)
@@ -213,9 +227,9 @@ local function isVisible(camera, character, part)
     return hit == nil or hit.Instance:IsDescendantOf(character)
 end
 
-local function findTarget(camera)
+local function findTarget(camera, maxRadius)
     local mouse = UserInputService:GetMouseLocation()
-    local bestName, bestPart, bestDistance = nil, nil, Config.FOVRadius
+    local bestName, bestPart, bestDistance = nil, nil, maxRadius or Config.FOVRadius
     local origin = camera.CFrame.Position
 
     local function consider(model, name, allowed)
@@ -245,6 +259,50 @@ local function findTarget(camera)
             local botTeam = model:GetAttribute("Team")
             local alive = model:GetAttribute("Alive")
             local enemy = alive ~= false
+            if Config.TeamCheck then
+                enemy = enemy and localTeam ~= nil and botTeam ~= nil and botTeam ~= localTeam
+            end
+            consider(model, "BOT  " .. model.Name, enemy)
+        end
+    end
+    return bestName, bestPart
+end
+
+local function findRearTarget(camera)
+    local localCharacter = LocalPlayer.Character
+    local localRoot = localCharacter and localCharacter:FindFirstChild("HumanoidRootPart")
+    if not localRoot then return nil, nil end
+    local origin = localRoot.Position
+    local facing = localRoot.CFrame.LookVector
+    local bestName, bestPart, bestDistance = nil, nil, Config.BackTurnMaxDistance
+
+    local function consider(model, name, allowed)
+        if not allowed or not model then return end
+        local humanoid = model:FindFirstChildOfClass("Humanoid")
+        local part = targetPart(model)
+        if not humanoid or humanoid.Health <= 0 or not part or not part:IsA("BasePart") then return end
+        local offset = part.Position - origin
+        local distance = offset.Magnitude
+        if distance < bestDistance and distance > 0 then
+            local behindDot = facing:Dot(offset.Unit)
+            if behindDot <= Config.BackTurnDot and isVisible(camera, model, part) then
+                bestName, bestPart, bestDistance = name, part, distance
+            end
+        end
+    end
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if isEnemy(player) then
+            consider(player.Character, player.DisplayName, true)
+        end
+    end
+
+    local folder = workspace:FindFirstChild("BotRigs")
+    if folder then
+        local localTeam = LocalPlayer.Team and LocalPlayer.Team.Name
+        for _, model in ipairs(folder:GetChildren()) do
+            local botTeam = model:GetAttribute("Team")
+            local enemy = model:GetAttribute("Alive") ~= false
             if Config.TeamCheck then
                 enemy = enemy and localTeam ~= nil and botTeam ~= nil and botTeam ~= localTeam
             end
@@ -391,6 +449,10 @@ connect(UserInputService.InputBegan, function(input, processed)
         state.Enabled = not state.Enabled; state.Target = nil; setStatus()
     elseif input.KeyCode == Config.ESPToggleKey then
         state.ESPEnabled = not state.ESPEnabled; setStatus()
+    elseif input.KeyCode == Config.TriggerToggleKey then
+        state.TriggerBotEnabled = not state.TriggerBotEnabled; setStatus()
+    elseif input.KeyCode == Config.BackTurnToggleKey then
+        state.BackTurnEnabled = not state.BackTurnEnabled; state.RearLockPart = nil; setStatus()
     elseif input.UserInputType == Config.AimKey then
         state.Holding = true; setStatus()
     end
@@ -408,17 +470,54 @@ connect(RunService.RenderStepped, function()
     ring.Position = UDim2.fromOffset(mouse.X, mouse.Y)
     ring.Size = UDim2.fromOffset(Config.FOVRadius * 2, Config.FOVRadius * 2)
     ringStroke.Color = state.Enabled and Color3.fromRGB(120, 210, 255) or Color3.fromRGB(115, 120, 130)
-    if not state.Enabled or not state.Holding or UserInputService:GetFocusedTextBox() then
+    if UserInputService:GetFocusedTextBox() then
         state.Target = nil
         return
     end
-    local player, part = findTarget(camera)
-    state.Target = player
-    if player and part then
-        local predicted = part.Position + part.AssemblyLinearVelocity * Config.LeadSeconds
-        local desired = CFrame.lookAt(camera.CFrame.Position, predicted)
-        local alpha = math.clamp(1 - Config.Smoothness, 0.04, 1)
-        camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+
+    local aimName, aimPart
+    if state.Enabled and state.Holding then
+        aimName, aimPart = findTarget(camera)
+        state.Target = aimName
+        if aimPart then
+            local predicted = aimPart.Position + aimPart.AssemblyLinearVelocity * Config.LeadSeconds
+            local desired = CFrame.lookAt(camera.CFrame.Position, predicted)
+            local alpha = math.clamp(1 - Config.Smoothness, 0.04, 1)
+            camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+        end
+    else
+        state.Target = nil
+    end
+
+    if state.BackTurnEnabled and not (state.Enabled and state.Holding) then
+        local _, rearPart = findRearTarget(camera)
+        if rearPart then
+            state.RearLockPart = rearPart
+            state.RearLockUntil = os.clock() + 0.35
+        end
+        local lockedPart = state.RearLockPart
+        if lockedPart and lockedPart.Parent and os.clock() <= state.RearLockUntil then
+            local desired = CFrame.lookAt(camera.CFrame.Position, lockedPart.Position)
+            local alpha = math.clamp(1 - Config.Smoothness, 0.04, 1)
+            camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+        else
+            state.RearLockPart = nil
+        end
+    elseif not state.BackTurnEnabled then
+        state.RearLockPart = nil
+    end
+
+    if state.TriggerBotEnabled and os.clock() - lastTriggerAt >= Config.TriggerCooldown then
+        local _, triggerPart = findTarget(camera, Config.TriggerRadius)
+        local canFire = mouse1click ~= nil
+        if canFire and iswindowactive then
+            local ok, active = pcall(iswindowactive)
+            canFire = ok and active == true
+        end
+        if triggerPart and canFire then
+            local ok = pcall(mouse1click)
+            if ok then lastTriggerAt = os.clock() end
+        end
     end
     setStatus()
 end)
@@ -432,4 +531,3 @@ function state.Stop()
 end
 setStatus()
 return "HazardXD Aim loaded"
-

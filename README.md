@@ -48,3 +48,13 @@ The `Config` table is at the top of the Lua file. Common settings include:
 | `VisibleCheck` | `true` | Require line of sight |
 | `LeadSeconds` | `0.10` | Predict target movement |
 | `ESPMaxDistance` | `2500` | Maximum ESP distance in studs |
+
+## Copyright
+
+Copyright (c) 2026 Hazarddxd. All rights reserved.
+
+This project is proprietary software.
+
+No permission is granted to copy, modify, distribute, sublicense, or commercially exploit any part of this project's source code without prior written permission from the copyright holder.
+
+Viewing this repository does not grant permission to reuse its contents.

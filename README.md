@@ -1,15 +1,15 @@
-# HazardXD Aim — Voxel Wars
+# Voxel Wars Aim Assist
 
-A configurable Roblox Lua aim-assist script for Voxel Wars, intended to run through Madium. It can target opposing players and bots, draw ESP, fire when a target crosses the trigger radius, and turn the camera toward nearby threats behind you.
+A configurable Roblox Lua aim-assist script for Voxel Wars, intended to run through Madium.
+
+**Source:** [aimbot](https://github.com/Hazarddxd/Voxel-aimbot/blob/main/aimbot) · [Raw file](https://raw.githubusercontent.com/Hazarddxd/Voxel-aimbot/refs/heads/main/aimbot)
 
 ## Features
 
 - Hold **right mouse button** to aim at the closest visible enemy in the FOV.
-- Player and bot targeting, with team and line-of-sight checks.
+- Player targeting, with team and line-of-sight checks.
 - Configurable smoothing, lead, target part, FOV, and range.
-- ESP labels, health bars, and outlines for opponents and bots.
-- Trigger bot with a small cursor radius and cooldown.
-- Rear-threat camera turn for visible enemies or bots nearby.
+- ESP labels, health bars, and outlines for opponents.
 - On-screen menu and status indicator.
 
 ## Controls
@@ -25,11 +25,15 @@ A configurable Roblox Lua aim-assist script for Voxel Wars, intended to run thro
 
 ## Setup
 
-1. Open [`outputs/HazardXD_Aim_Voxel_Wars.lua`](outputs/HazardXD_Aim_Voxel_Wars.lua) and copy its contents.
-2. Join Voxel Wars with Madium connected.
-3. Paste the script into Madium's editor and execute it.
+Join Voxel Wars with Madium connected, then run this in Madium's editor:
 
-The script starts with aim assist, ESP, trigger bot, and rear turn enabled. Use the menu or keyboard controls to change them while running.
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Hazarddxd/Voxel-aimbot/refs/heads/main/aimbot"))()
+```
+
+You can also open the [raw script](https://raw.githubusercontent.com/Hazarddxd/Voxel-aimbot/refs/heads/main/aimbot), copy its contents, and paste them into the editor.
+
+The script starts with aim assist and ESP enabled. Use the menu or keyboard controls to change them while running.
 
 ## Configuration
 
@@ -43,10 +47,4 @@ The `Config` table is at the top of the Lua file. Common settings include:
 | `TeamCheck` | `true` | Restrict targets to opposing teams |
 | `VisibleCheck` | `true` | Require line of sight |
 | `LeadSeconds` | `0.10` | Predict target movement |
-| `TriggerRadius` | `8` | Trigger bot cursor radius in pixels |
-| `TriggerCooldown` | `0.12` | Minimum time between trigger clicks in seconds |
-| `BackTurnMaxDistance` | `55` | Rear-threat detection range in studs |
-
-## Notes
-
-Bot detection expects Voxel Wars bots under `Workspace.BotRigs`, with team and alive state exposed through the `Team` and `Alive` attributes.
+| `ESPMaxDistance` | `2500` | Maximum ESP distance in studs |
